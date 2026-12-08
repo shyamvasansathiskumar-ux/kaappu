@@ -31,6 +31,10 @@ public final class Tests {
         vaultRoundTrip();
         vaultRejectsWrongPasswordAndTampering();
         vaultRecoversWithSharesAfterPasswordChange();
+        googleTransferImport();
+        googleTransferRefusesDamage();
+        vaultCopyIsCheckedAndExact();
+        lostLaptopEndToEnd();
 
         System.out.println(passed + " checks passed, " + failures.size() + " failed");
         failures.forEach(f -> System.out.println("  FAIL " + f));
@@ -186,6 +190,146 @@ public final class Tests {
         }
         Shamir.Share[] other = Shamir.split(new byte[32], 2, 3);
         expectThrowsIo("shares from another vault are refused", () -> Vault.openWithShares(file, List.of(other[0], other[1])));
+    }
+
+    // --- Google Authenticator transfer QR (otpauth-migration://) ---
+
+    private static void varint(java.io.ByteArrayOutputStream o, long v) {
+        while ((v & ~0x7FL) != 0) { o.write((int) ((v & 0x7F) | 0x80)); v >>>= 7; }
+        o.write((int) v);
+    }
+
+    private static void field(java.io.ByteArrayOutputStream o, int f, byte[] bytes) {
+        varint(o, ((long) f << 3) | 2); varint(o, bytes.length); o.writeBytes(bytes);
+    }
+
+    private static void field(java.io.ByteArrayOutputStream o, int f, long v) {
+        varint(o, (long) f << 3); varint(o, v);
+    }
+
+    private static byte[] otp(byte[] secret, String name, String issuer, int alg, int digits, int type) {
+        var o = new java.io.ByteArrayOutputStream();
+        field(o, 1, secret);
+        field(o, 2, name.getBytes(StandardCharsets.UTF_8));
+        if (!issuer.isEmpty()) field(o, 3, issuer.getBytes(StandardCharsets.UTF_8));
+        field(o, 4, alg); field(o, 5, digits); field(o, 6, type);
+        return o.toByteArray();
+    }
+
+    private static String migrationUri(byte[]... params) {
+        var o = new java.io.ByteArrayOutputStream();
+        for (byte[] p : params) field(o, 1, p);
+        field(o, 2, 1); field(o, 3, 1); field(o, 4, 0); field(o, 5, 12345);
+        String b64 = java.util.Base64.getEncoder().encodeToString(o.toByteArray());
+        return "otpauth-migration://offline?data=" + java.net.URLEncoder.encode(b64, StandardCharsets.UTF_8);
+    }
+
+    static void googleTransferImport() {
+        byte[] rfc = "12345678901234567890".getBytes(StandardCharsets.US_ASCII);
+        byte[] rfc256 = "12345678901234567890123456789012".getBytes(StandardCharsets.US_ASCII);
+        String uri = migrationUri(
+                otp(rfc, "GitHub:shyam", "GitHub", 1, 1, 2),
+                otp(rfc256, "alice@example.com", "Bank", 2, 2, 2),
+                otp(rfc, "old-hotp", "", 1, 1, 1),
+                otp(rfc, "md5-thing", "Legacy", 4, 1, 2));
+        Migration.Batch b = Migration.parse(uri);
+        check("transfer: four entries read", 4, b.entries().size());
+        Account gh = b.entries().get(0).account();
+        check("transfer: label split from 'Issuer:account'", "shyam", gh.label());
+        check("transfer: issuer kept", "GitHub", gh.issuer());
+        // The imported secret must give the RFC 6238 SHA-1 code at t = 59 (8 digits shown there; 6 here).
+        check("transfer: imported SHA-1 account gives the RFC code", "287082", Totp.at(gh, 59));
+        Account bank = b.entries().get(1).account();
+        check("transfer: SHA-256 and 8 digits kept", "46119246", Totp.at(bank, 59));
+        check("transfer: HOTP skipped with a reason", false, b.entries().get(2).imported());
+        check("transfer: MD5 skipped with a reason", false, b.entries().get(3).imported());
+        expectThrows("transfer: an ordinary otpauth:// URI is not a transfer code", () -> Migration.parse("otpauth://totp/x?secret=JBSWY3DPEHPK3PXP"));
+    }
+
+    static void googleTransferRefusesDamage() {
+        byte[] rfc = "12345678901234567890".getBytes(StandardCharsets.US_ASCII);
+        String good = migrationUri(otp(rfc, "a", "b", 1, 1, 2));
+        String b64 = java.net.URLDecoder.decode(good.substring(good.indexOf("data=") + 5), StandardCharsets.UTF_8);
+        byte[] raw = java.util.Base64.getDecoder().decode(b64);
+        byte[] cut = Arrays.copyOf(raw, raw.length / 2);
+        expectThrows("transfer: a cut-off code is refused, not half-imported",
+                () -> Migration.parse("otpauth-migration://offline?data=" + java.util.Base64.getEncoder().encodeToString(cut)));
+        byte[] bad = raw.clone();
+        bad[0] = (byte) ((1 << 3) | 5);   // field 1 with wire type 5 (fixed32): not part of this format
+        expectThrows("transfer: an unexpected field type is refused",
+                () -> Migration.parse("otpauth-migration://offline?data=" + java.util.Base64.getEncoder().encodeToString(bad)));
+        expectThrows("transfer: no data", () -> Migration.parse("otpauth-migration://offline?data="));
+    }
+
+    static void vaultCopyIsCheckedAndExact() throws Exception {
+        Path dir = Files.createTempDirectory("kaappu-copy");
+        Path file = dir.resolve("vault.kpu");
+        try (Vault v = Vault.create(file, "copy test passphrase".toCharArray(), 100_000)) {
+            v.add(Account.fromBase32("mail", "JBSWY3DPEHPK3PXPJBSWY3DP"));
+            v.save();
+        }
+        Path copy = dir.resolve("elsewhere.kpu");
+        String h = Vault.copyFile(file, copy);
+        check("copy: byte-for-byte the same", Vault.fileHash(file), h);
+        try (Vault v = Vault.open(copy, "copy test passphrase".toCharArray())) {
+            check("copy: opens with the password", "mail", v.accounts().get(0).label());
+        }
+        Path notes = dir.resolve("notes.txt");
+        Files.writeString(notes, "my notes");
+        expectThrowsIo("copy: won't overwrite a file that isn't a vault", () -> Vault.copyFile(file, notes));
+        check("copy: the other file is untouched", "my notes", Files.readString(notes));
+        Files.writeString(dir.resolve("junk.kpu"), "junk");
+        expectThrowsIo("copy: won't copy something that isn't a vault", () -> Vault.copyFile(dir.resolve("junk.kpu"), dir.resolve("x.kpu")));
+    }
+
+    /** The promise in the README, run through the real command line: lose the laptop, keep the accounts. */
+    static void lostLaptopEndToEnd() throws Exception {
+        Path home = Files.createTempDirectory("kaappu-e2e");
+        Path vault = home.resolve("laptop/.kaappu/vault.kpu");
+        Path usb = Files.createDirectories(home.resolve("usb"));
+        String pw = "a long enough passphrase";
+        cli(vault, pw + "\n" + pw + "\n", "init");
+        cli(vault, pw + "\nJBSWY3DPEHPK3PXPJBSWY3DP\n", "add", "mail");
+        String backup = cli(vault, pw + "\n", "backup", "2", "3");
+        List<String> shares = backup.lines().map(String::trim).filter(l -> l.startsWith("kaappu-share-")).toList();
+        check("e2e: three shares printed", 3, shares.size());
+        String status0 = cli(vault, "", "status");
+        check("e2e: status warns when there is no copy", true, status0.contains("Copies: none recorded"));
+        cli(vault, "", "copy", usb.toString());
+        String status1 = cli(vault, "", "status");
+        check("e2e: status says the copy is current", true, status1.contains("(up to date)"));
+        cli(vault, pw + "\nJBSWY3DPEHPK3PXPJBSWY3DQ\n", "add", "bank");
+        String status2 = cli(vault, "", "status");
+        check("e2e: status notices the copy is out of date", true, status2.contains("OUT OF DATE"));
+        cli(vault, "", "copy", usb.toString());
+
+        // The laptop is gone. A new computer has nothing but the USB copy and two shares.
+        Path fresh = home.resolve("new-laptop/.kaappu/vault.kpu");
+        Path copy;
+        try (var files = Files.list(usb)) { copy = files.filter(f -> f.toString().endsWith(".kpu")).findFirst().orElseThrow(); }
+        String newPw = "a brand new passphrase";
+        String out = cli(fresh, shares.get(0) + "\n" + shares.get(2) + "\n" + newPw + "\n" + newPw + "\n", "recover", copy.toString());
+        check("e2e: two shares and the copy bring back both accounts", true, out.contains("2 account(s) recovered"));
+        try (Vault v = Vault.open(fresh, newPw.toCharArray())) {
+            check("e2e: the restored vault opens with the new password", 2, v.accounts().size());
+        }
+        String noCopy = cli(home.resolve("third/.kaappu/vault.kpu"), shares.get(0) + "\n" + shares.get(1) + "\n", "recover");
+        check("e2e: shares alone, with no copy, say what's missing", true, noCopy.contains("give the copy you kept"));
+    }
+
+    private static String cli(Path vault, String stdin, String... args) throws Exception {
+        List<String> cmd = new ArrayList<>(List.of(Path.of(System.getProperty("java.home"), "bin", "java").toString(),
+                "-cp", System.getProperty("java.class.path"), "kaappu.Main"));
+        cmd.addAll(List.of(args));
+        ProcessBuilder pb = new ProcessBuilder(cmd).redirectErrorStream(true);
+        pb.environment().put("KAAPPU_VAULT", vault.toString());
+        pb.environment().remove("JAVA_TOOL_OPTIONS");
+        pb.environment().remove("_JAVA_OPTIONS");
+        Process p = pb.start();
+        try (var in = p.getOutputStream()) { in.write(stdin.getBytes(StandardCharsets.UTF_8)); }
+        String out = new String(p.getInputStream().readAllBytes(), StandardCharsets.UTF_8);
+        p.waitFor();
+        return out;
     }
 
     // --- tiny assertion helpers ---

@@ -102,6 +102,45 @@ public final class Vault implements AutoCloseable {
         return p.unlock(path, dataKey);
     }
 
+    /**
+     * Copies the encrypted vault file to {@code dest}, after checking it is a well-formed
+     * Kaappu vault. The copy is as safe to store as the original: without the password or
+     * enough backup shares it is unreadable. Returns the SHA-256 of the bytes copied.
+     */
+    public static String copyFile(Path vault, Path dest) throws IOException {
+        Parsed.read(vault);
+        if (Files.exists(dest)) {
+            try {
+                Parsed.read(dest);
+            } catch (IOException | RuntimeException e) {
+                throw new IOException(dest + " exists and is not a Kaappu vault; refusing to overwrite it");
+            }
+        }
+        byte[] bytes = Files.readAllBytes(vault);
+        Path tmp = dest.resolveSibling(dest.getFileName() + ".tmp");
+        Files.write(tmp, bytes);
+        restrictToOwner(tmp);
+        try {
+            Files.move(tmp, dest, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE);
+        } catch (AtomicMoveNotSupportedException e) {
+            Files.move(tmp, dest, StandardCopyOption.REPLACE_EXISTING);
+        }
+        return sha256(bytes);
+    }
+
+    /** SHA-256 of a file, hex. Used to tell whether a backup copy is still current. */
+    public static String fileHash(Path file) throws IOException {
+        return sha256(Files.readAllBytes(file));
+    }
+
+    private static String sha256(byte[] bytes) {
+        try {
+            return java.util.HexFormat.of().formatHex(java.security.MessageDigest.getInstance("SHA-256").digest(bytes));
+        } catch (java.security.NoSuchAlgorithmException e) {
+            throw new IllegalStateException(e);
+        }
+    }
+
     public List<Account> accounts() {
         return Collections.unmodifiableList(accounts);
     }

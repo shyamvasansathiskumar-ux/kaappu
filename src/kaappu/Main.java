@@ -65,6 +65,33 @@ public final class Main {
                 v.add(a);
                 v.save();
                 System.out.println("Added " + display(a));
+                copyReminder(vaultPath);
+            });
+            case "import" -> withVault(vaultPath, v -> {
+                char[] input = secretPrompt("Paste the otpauth-migration:// text from Google Authenticator's transfer QR: ");
+                String text = new String(input).trim();
+                Arrays.fill(input, '\0');
+                Migration.Batch batch = Migration.parse(text);
+                int added = 0;
+                for (Migration.Entry e : batch.entries()) {
+                    if (!e.imported()) {
+                        System.out.println("  skipped  " + e.name() + ": " + e.skipped());
+                        continue;
+                    }
+                    try {
+                        v.add(e.account());
+                        added++;
+                        System.out.println("  added    " + display(e.account()));
+                    } catch (IllegalArgumentException dup) {
+                        System.out.println("  skipped  " + e.name() + ": " + dup.getMessage());
+                    }
+                }
+                if (added > 0) v.save();
+                System.out.println(added + " of " + batch.entries().size() + " account(s) imported"
+                        + (batch.batchSize() > 1 ? " from QR code " + (batch.batchIndex() + 1) + " of " + batch.batchSize()
+                            + ". Run 'kaappu import' again for the others." : "."));
+                System.out.println("Check one code against the old app before you delete anything from it.");
+                if (added > 0) copyReminder(vaultPath);
             });
             case "list" -> withVault(vaultPath, v -> {
                 if (v.accounts().isEmpty()) {
@@ -93,6 +120,7 @@ public final class Main {
                 if (!v.remove(args[1])) throw new IllegalArgumentException("no account labelled '" + args[1] + "'");
                 v.save();
                 System.out.println("Removed " + args[1]);
+                copyReminder(vaultPath);
             });
             case "backup" -> withVault(vaultPath, v -> {
                 if (args.length < 3) throw new IllegalArgumentException("usage: kaappu backup <threshold> <shares>, e.g. kaappu backup 2 3");
@@ -105,8 +133,28 @@ public final class Main {
                     System.out.println("  " + s.encode());
                 }
                 System.out.println("\nThe shares stay valid after a password change. To retire them, make a new vault.");
+                System.out.println("\nThe shares unlock the vault FILE, so keep a copy of that file somewhere other than this");
+                System.out.println("computer (a USB stick, your cloud drive, email to yourself). It is encrypted, so the copy");
+                System.out.println("is safe on its own; just don't store it together with " + k + " shares.");
+                System.out.println("  kaappu copy <file or folder>");
             });
             case "recover" -> {
+                if (args.length > 1) {
+                    // Restoring on a new computer: bring the copied vault file in first.
+                    Path from = Path.of(args[1]);
+                    if (!Files.exists(from)) throw new IOException("no file at " + from);
+                    if (Files.exists(vaultPath) && !Files.isSameFile(from, vaultPath)) {
+                        throw new IOException("a vault already exists at " + vaultPath
+                                + ". Set KAAPPU_VAULT to another path to restore the copy there.");
+                    }
+                    if (!Files.exists(vaultPath)) {
+                        Files.createDirectories(vaultPath.toAbsolutePath().getParent());
+                        Vault.copyFile(from, vaultPath);
+                        System.out.println("Restored the vault file from " + from + " to " + vaultPath);
+                    }
+                } else if (!Files.exists(vaultPath)) {
+                    throw new IOException("no vault at " + vaultPath + ". If this is a new computer, give the copy you kept: kaappu recover <file>");
+                }
                 List<Shamir.Share> shares = new ArrayList<>();
                 Shamir.Share first = Shamir.Share.decode(new String(secretPrompt("Share 1: ")));
                 shares.add(first);
@@ -132,7 +180,36 @@ public final class Main {
                     Arrays.fill(pw, '\0');
                 }
                 System.out.println("Password changed. Existing backup shares still work.");
+                copyReminder(vaultPath);
             });
+            case "copy" -> {
+                if (args.length < 2) throw new IllegalArgumentException("usage: kaappu copy <file or folder>");
+                if (!Files.exists(vaultPath)) throw new IOException("no vault at " + vaultPath + ". Run 'kaappu init' first.");
+                Path dest = Path.of(args[1]);
+                if (Files.isDirectory(dest)) dest = dest.resolve("kaappu-vault-" + java.time.LocalDate.now() + ".kpu");
+                if (dest.toAbsolutePath().normalize().equals(vaultPath.toAbsolutePath().normalize())) {
+                    throw new IllegalArgumentException("that is the vault itself; give a place on another drive");
+                }
+                String hash = Vault.copyFile(vaultPath, dest);
+                Files.writeString(copiesFile(vaultPath), Instant.now() + "\t" + hash + "\t" + dest.toAbsolutePath() + "\n",
+                        StandardCharsets.UTF_8, java.nio.file.StandardOpenOption.CREATE, java.nio.file.StandardOpenOption.APPEND);
+                System.out.println("Copied the encrypted vault to " + dest.toAbsolutePath());
+                System.out.println("It opens with your password, or with your backup shares and 'kaappu recover <file>'.");
+            }
+            case "status" -> {
+                System.out.println("Vault: " + vaultPath + (Files.exists(vaultPath) ? "" : " (none yet; run 'kaappu init')"));
+                if (Files.exists(vaultPath)) {
+                    System.out.println("Changed: " + Files.getLastModifiedTime(vaultPath));
+                    String[] last = lastCopy(vaultPath);
+                    if (last == null) {
+                        System.out.println("Copies: none recorded. Shares alone can't bring your accounts back; run 'kaappu copy <place>'.");
+                    } else {
+                        boolean current = last[1].equals(Vault.fileHash(vaultPath));
+                        System.out.println("Last copy: " + last[0] + " to " + last[2]
+                                + (current ? " (up to date)" : " (OUT OF DATE: the vault changed since; copy it again)"));
+                    }
+                }
+            }
             default -> {
                 usage();
                 System.exit(2);
@@ -154,6 +231,32 @@ public final class Main {
             action.run(v);
         } finally {
             Arrays.fill(pw, '\0');
+        }
+    }
+
+    /** Where `kaappu copy` records each copy: time, SHA-256 of the vault at that moment, destination. */
+    private static Path copiesFile(Path vault) {
+        return vault.resolveSibling(vault.getFileName() + ".copies");
+    }
+
+    private static String[] lastCopy(Path vault) throws IOException {
+        Path f = copiesFile(vault);
+        if (!Files.exists(f)) return null;
+        String[] last = null;
+        for (String l : Files.readAllLines(f, StandardCharsets.UTF_8)) {
+            String[] parts = l.split("\t", 3);
+            if (parts.length == 3) last = parts;
+        }
+        return last;
+    }
+
+    /** After a change, say plainly if no copy of the vault would bring it back. */
+    private static void copyReminder(Path vault) throws IOException {
+        String[] last = lastCopy(vault);
+        if (last == null) {
+            System.out.println("Reminder: no copy of the vault file is recorded. Run 'kaappu copy <place>' so your shares have something to open.");
+        } else if (!last[1].equals(Vault.fileHash(vault))) {
+            System.out.println("Reminder: your last copy (" + last[2] + ") doesn't have this change. Run 'kaappu copy' again.");
         }
     }
 
@@ -220,8 +323,12 @@ public final class Main {
                   kaappu code [name]          show current codes
                   kaappu list                 list accounts
                   kaappu remove <label>       delete an account
+                  kaappu import               bring accounts over from Google Authenticator's transfer QR
                   kaappu backup <k> <n>       split the vault key into n shares, any k of which recover it
-                  kaappu recover              open the vault with k shares and set a new password
+                  kaappu copy <file|folder>   copy the encrypted vault somewhere safe (the shares open it)
+                  kaappu status               where the vault is, and whether your copy is up to date
+                  kaappu recover [copy]       open the vault with k shares and set a new password;
+                                              on a new computer, give the copy you kept
                   kaappu passwd               change the vault password
 
                 Vault: ~/.kaappu/vault.kpu (override with KAAPPU_VAULT)""");

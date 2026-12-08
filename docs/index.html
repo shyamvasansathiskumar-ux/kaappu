@@ -50,7 +50,7 @@
       <h1 class="display hero-title" data-intro-split>Kaap<em>pu</em></h1>
       <p class="hero-tamil" data-intro><span class="tamil">காப்பு</span> <span class="sep"></span> Tamil for <em>protection</em></p>
       <div class="hero-foot">
-        <p class="lede" data-intro>A two-factor authenticator <strong>you can't lose.</strong> The key to the vault is split into shares, so a dropped phone stops being the end of your accounts.</p>
+        <p class="lede" data-intro>A two-factor authenticator <strong>you can't lose.</strong> The key to the vault is split into shares and an encrypted copy lives somewhere else, so a dropped phone stops being the end of your accounts.</p>
         <div class="hero-code card" data-intro aria-live="off">
           <span class="label bare">Live · demo secret</span>
           <b class="code" id="heroCode">––– –––</b>
@@ -64,7 +64,7 @@
       </div>
     </div>
     <div class="wrap hero-meta" data-intro>
-      <span class="label bare">70 tests</span><span class="label bare">No dependencies</span><span class="label bare">≈1,100 lines of Java</span><span class="label bare scroll-cue">Scroll</span>
+      <span class="label bare">93 tests</span><span class="label bare">No dependencies</span><span class="label bare">≈1,400 lines of Java</span><span class="label bare scroll-cue">Scroll</span>
     </div>
   </section>
 
@@ -238,7 +238,7 @@
       <div class="col-l stack">
         <p class="label" data-scramble>06 · Proof</p>
         <div class="tally"><b id="passed">–</b><span id="tallytext">checks running in this browser</span></div>
-        <p class="body" data-rise>Every published test vector from RFC 4226, RFC 6238 and RFC 4648, plus a Shamir round trip, run right now by the code on this page. The Java CLI runs 70 checks, including the vault, replays and every 3-of-5 combination.</p>
+        <p class="body" data-rise>Every published test vector from RFC 4226, RFC 6238 and RFC 4648, plus a Shamir round trip, run right now by the code on this page. The Java CLI runs 93 checks, including the vault, replays, every 3-of-5 combination, Google transfer imports and a full lost-laptop recovery.</p>
       </div>
       <div class="col-r">
         <div class="vectors card" data-rise>
@@ -264,7 +264,7 @@
         </div>
       </div>
       <div class="col-r">
-<pre class="term" data-rise><span class="dim">$</span> sh build.sh test        <span class="dim"># 70 checks, every RFC vector</span>
+<pre class="term" data-rise><span class="dim">$</span> sh build.sh test        <span class="dim"># 93 checks, every RFC vector</span>
 <span class="dim">$</span> sh build.sh
 <span class="dim">$</span> java -jar build/kaappu.jar init
 <span class="dim">$</span> java -jar build/kaappu.jar add
