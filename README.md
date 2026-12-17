@@ -1,5 +1,7 @@
 # kaappu
 
+[![tests](https://github.com/shyamvasansathiskumar-ux/kaappu/actions/workflows/tests.yml/badge.svg)](https://github.com/shyamvasansathiskumar-ux/kaappu/actions/workflows/tests.yml)
+
 *Kaappu* (காப்பு) is Tamil for protection. It is a command-line TOTP authenticator in plain Java with one feature most authenticator apps don't have: **you can't lose it.**
 
 **Try it live:** [shyamvasansathiskumar-ux.github.io/kaappu](https://shyamvasansathiskumar-ux.github.io/kaappu/), the same maths running in your browser, with every RFC test vector checked on the page. The site's source is in [`docs/`](docs/).
